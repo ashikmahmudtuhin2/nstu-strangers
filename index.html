@@ -25,6 +25,9 @@ form{display:flex;gap:8px}form input{flex:1}
 .item{background:var(--card);padding:10px;border-radius:12px;cursor:pointer}
 .note{color:var(--soft);font-size:14px}.bad{background:var(--bad);color:#fff}
 [hidden]{display:none!important}
+.rx{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.chip{background:rgba(127,127,127,.3);border-radius:10px;padding:0 6px;font-size:14px}
+.pick{display:flex;gap:10px;margin-top:6px}.pick span{cursor:pointer;font-size:22px}
 </style>
 </head>
 <body>
@@ -33,7 +36,7 @@ form{display:flex;gap:8px}form input{flex:1}
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,signInAnonymously,signInWithEmailAndPassword,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,doc,collection,query,where,orderBy,limit,onSnapshot,getDoc,setDoc,addDoc,updateDoc,deleteDoc,runTransaction,serverTimestamp,getCountFromServer} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getFirestore,doc,collection,query,where,orderBy,limit,onSnapshot,getDoc,setDoc,addDoc,updateDoc,deleteDoc,runTransaction,serverTimestamp,getCountFromServer,deleteField,increment,writeBatch} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const config={apiKey:"AIzaSyANm86ev86XbryLuFnDePHIXto9VBbxxDI",authDomain:"nstustrangers.firebaseapp.com",projectId:"nstustrangers",appId:"1:457237215159:web:2dbfdb9cec08e4a8379a32"};
 
@@ -50,12 +53,31 @@ let uid,unsubs=[],timer;
 const stop=()=>{unsubs.forEach(f=>f());unsubs=[];clearInterval(timer)};
 const msgs=id=>query(collection(db,'chats',id,'messages'),orderBy('at'),limit(500));
 
+const EMOJI=['❤️','😂','👍','😮','😢','😡'];
+function msgNode(d,{mine=false,label='',react=null}={}){
+  const m=d.data(),box=el('div',{className:'msg'+(mine?' me':'')});
+  box.append(el('div',{textContent:(label?label+': ':'')+m.text}));
+  const r=m.reactions||{},counts={};
+  Object.values(r).forEach(e=>counts[e]=(counts[e]||0)+1);
+  const keys=Object.keys(counts);
+  if(keys.length)box.append(el('div',{className:'rx'},...keys.map(e=>el('span',{className:'chip',textContent:e+' '+counts[e]}))));
+  if(react){
+    let pk=null;
+    box.onclick=()=>{
+      if(pk){pk.remove();pk=null;return}
+      pk=el('div',{className:'pick'},...EMOJI.map(e=>el('span',{textContent:e,onclick:ev=>{ev.stopPropagation();react(d.id,e,r[uid]===e)}})));
+      box.append(pk);
+    };
+  }
+  return box;
+}
+
 /* ---------- ব্যবহারকারী ---------- */
 function home(note=''){
   stop();
   show(el('h1',{textContent:'অচেনা কারও সাথে আড্ডা দিন'}),
     el('p',{textContent:'নাম লাগবে না। NSTU-র আরেকজনের সাথে আপনাকে যুক্ত করা হবে।'}),
-    el('p',{className:'note',textContent:'নিরাপত্তার জন্য অ্যাডমিন সব মেসেজ দেখতে পারেন এবং ব্লক করতে পারেন। ব্যক্তিগত তথ্য শেয়ার করবেন না।'}),
+    el('p',{className:'note',textContent:'মডারেশনের জন্য অ্যাডমিন চ্যাট দেখতে পারেন।'}),
     el('p',{textContent:note}),
     el('button',{textContent:'চ্যাট শুরু করুন',onclick:()=>find().catch(fail)}));
 }
@@ -85,11 +107,15 @@ function chat(id){
   const form=el('form',{},text,send),ref=doc(db,'chats',id);
   const end=()=>updateDoc(ref,{active:false}).catch(()=>{});
   form.onsubmit=e=>{e.preventDefault();const v=text.value.trim();if(!v)return;text.value='';
-    addDoc(collection(ref,'messages'),{uid,text:v,at:serverTimestamp()}).catch(()=>text.value=v)};
+    const b=writeBatch(db);
+    b.set(doc(collection(ref,'messages')),{uid,text:v,at:serverTimestamp()});
+    b.update(ref,{n:increment(1),last:v.slice(0,60),lastAt:serverTimestamp()});
+    b.commit().catch(()=>text.value=v)};
+  const react=(mid,e,same)=>updateDoc(doc(db,'chats',id,'messages',mid),{['reactions.'+uid]:same?deleteField():e}).catch(()=>{});
   show(el('div',{className:'row'},el('button',{textContent:'পরের জন',onclick:async()=>{await end();find().catch(fail)}}),
     el('button',{textContent:'শেষ করুন',className:'bad',onclick:async()=>{await end();home()}})),log,form);
   unsubs.push(onSnapshot(msgs(id),s=>{
-    log.replaceChildren(...s.docs.map(d=>el('div',{className:'msg'+(d.data().uid===uid?' me':''),textContent:d.data().text})));
+    log.replaceChildren(...s.docs.map(d=>msgNode(d,{mine:d.data().uid===uid,react})));
     log.scrollTop=log.scrollHeight},fail));
   unsubs.push(onSnapshot(ref,d=>{if(d.data()?.active===false){text.disabled=send.disabled=true;text.placeholder='চ্যাট শেষ হয়ে গেছে'}},fail));
 }
@@ -109,13 +135,13 @@ function admin(){
   const draw=()=>{
     bans.replaceChildren(...[...blocked].map(btn));
     list.replaceChildren(...chats.map(c=>el('div',{className:'item',onclick:()=>pick(c),
-      textContent:`${c.users.map(short).join(' ও ')} · ${c.active?'চলছে':'শেষ'} · ${c.created?.toDate().toLocaleString('bn-BD')??''}`})));
-    tools.replaceChildren(...(open?open.users.map(btn):[]));
+      textContent:`${c.n||0} মেসেজ · ${c.active?'চলছে':'শেষ'} · ${c.lastAt?.toDate().toLocaleString('bn-BD')??''}\n${c.last??''}`,style:'white-space:pre-wrap'})));
+    tools.replaceChildren(...(open?open.users.map((u,i)=>{const b=btn(u);b.textContent=(i?'B: ':'A: ')+b.textContent;return b}):[]));
   };
   function pick(c){open=c;unsub?.();draw();
-    unsub=onSnapshot(msgs(c.id),s=>view.replaceChildren(...s.docs.map(d=>el('div',{className:'msg',textContent:short(d.data().uid)+': '+d.data().text}))),fail);
+    unsub=onSnapshot(msgs(c.id),s=>view.replaceChildren(...s.docs.map(d=>msgNode(d,{mine:d.data().uid===c.users[1],label:d.data().uid===c.users[0]?'A':'B'}))),fail);
   }
-  onSnapshot(query(collection(db,'chats'),orderBy('created','desc'),limit(100)),s=>{chats=s.docs.map(d=>({id:d.id,...d.data()}));draw()},fail);
+  onSnapshot(query(collection(db,'chats'),orderBy('lastAt','desc'),limit(100)),s=>{chats=s.docs.map(d=>({id:d.id,...d.data()}));draw()},fail);
   onSnapshot(collection(db,'blocks'),s=>{blocked.clear();s.forEach(d=>blocked.add(d.id));draw()},fail);
 }
 
