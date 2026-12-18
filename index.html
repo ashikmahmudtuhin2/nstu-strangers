@@ -28,14 +28,13 @@ form{display:flex;gap:8px}form input{flex:1}
 </style>
 </head>
 <body>
-<header>NSTU Strangers</header>
+<header style="display:flex;justify-content:space-between;align-items:center">NSTU Strangers <span id="online" style="font-size:14px;font-weight:600"></span></header>
 <main id="app">লোড হচ্ছে…</main>
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,signInAnonymously,signInWithEmailAndPassword,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,doc,collection,query,where,orderBy,limit,onSnapshot,getDoc,setDoc,addDoc,updateDoc,deleteDoc,runTransaction,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getFirestore,doc,collection,query,where,orderBy,limit,onSnapshot,getDoc,setDoc,addDoc,updateDoc,deleteDoc,runTransaction,serverTimestamp,getCountFromServer} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-// ▼▼ এখানে আপনার Firebase config বসান ▼▼
 const config={apiKey:"AIzaSyANm86ev86XbryLuFnDePHIXto9VBbxxDI",authDomain:"nstustrangers.firebaseapp.com",projectId:"nstustrangers",appId:"1:457237215159:web:2dbfdb9cec08e4a8379a32"};
 
 const app=document.getElementById('app');
@@ -45,7 +44,6 @@ const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(t
 const show=(...k)=>app.replaceChildren(...k);
 const fail=e=>{console.error(e);show(el('p',{textContent:'সমস্যা হয়েছে: '+(e.code||e.message)}),el('button',{textContent:'আবার চেষ্টা করুন',onclick:()=>location.reload()}))};
 
-if(config.apiKey==='PASTE'){show(el('p',{textContent:'সেটআপ বাকি: index.html ফাইলে Firebase config বসান।'}));throw 0}
 const fb=initializeApp(config,isAdmin?'admin':'[DEFAULT]');
 const auth=getAuth(fb),db=getFirestore(fb);
 let uid,unsubs=[],timer;
@@ -121,6 +119,25 @@ function admin(){
   onSnapshot(collection(db,'blocks'),s=>{blocked.clear();s.forEach(d=>blocked.add(d.id));draw()},fail);
 }
 
+/* ---------- লাইভ অনলাইন ---------- */
+let presenceOn=false;
+function presence(){
+  if(presenceOn)return;presenceOn=true;
+  const me=doc(db,'presence',uid),badge=document.getElementById('online');
+  const beat=()=>{if(document.visibilityState==='visible')setDoc(me,{lastSeen:Date.now()}).catch(()=>{})};
+  const count=async()=>{
+    if(document.visibilityState!=='visible')return;
+    try{
+      const c=await getCountFromServer(query(collection(db,'presence'),where('lastSeen','>',Date.now()-70000)));
+      badge.textContent='🟢 লাইভ অনলাইনে '+c.data().count+' জন';
+    }catch(e){console.warn(e)}
+  };
+  badge.textContent='🟢 লাইভ…';
+  beat();count();
+  setInterval(beat,30000);setInterval(count,15000);
+  document.addEventListener('visibilitychange',()=>{beat();count()});
+}
+
 let banned=false;
 onAuthStateChanged(auth,async user=>{
   try{
@@ -130,7 +147,7 @@ onAuthStateChanged(auth,async user=>{
       return admin();
     }
     if(!user)return void await signInAnonymously(auth);
-    uid=user.uid;
+    uid=user.uid;presence();
     onSnapshot(doc(db,'blocks',uid),d=>{
       if(d.exists()){banned=true;stop();show(el('p',{textContent:'আপনাকে ব্লক করা হয়েছে।'}))}
       else{banned=false;home()}
